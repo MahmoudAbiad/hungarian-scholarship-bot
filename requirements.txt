@@ -1,0 +1,5 @@
+python-telegram-bot==21.10
+supabase==2.13.0
+google-genai==1.5.0
+pillow==11.1.0
+python-dotenv==1.0.1

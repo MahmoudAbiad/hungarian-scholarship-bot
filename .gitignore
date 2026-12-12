@@ -1,0 +1,17 @@
+# Environment & Secrets
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+
+# Local dataset & progress files
+dataset/
+dataset_clean/
+ingested_ids.set
+*.jsonl
+*.log
