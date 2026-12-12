@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from supabase import create_client
 
 load_dotenv()
@@ -97,7 +98,11 @@ def main():
         texts = [b["text"][:2000] for b in batch]
 
         try:
-            res = ai_client.models.embed_content(model="text-embedding-004", contents=texts)
+            res = ai_client.models.embed_content(
+                model="gemini-embedding-001",
+                contents=texts,
+                config=types.EmbedContentConfig(output_dimensionality=768),
+            )
             embeddings = [e.values for e in res.embeddings]
 
             rows = []

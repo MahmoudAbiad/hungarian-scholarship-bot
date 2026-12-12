@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from supabase import create_client
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -118,8 +119,9 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
     try:
         # 1. Embed query
         emb_res = ai_client.models.embed_content(
-            model="text-embedding-004",
+            model="gemini-embedding-001",
             contents=user_query,
+            config=types.EmbedContentConfig(output_dimensionality=768),
         )
         query_vector = emb_res.embeddings[0].values
 
@@ -168,7 +170,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتاح:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة:"
 
         ai_response = ai_client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
         )
         answer_text = ai_response.text

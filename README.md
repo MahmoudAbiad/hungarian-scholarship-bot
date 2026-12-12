@@ -2,7 +2,7 @@
 
 بوت تلغرام ذكي للإجابة عن استفسارات **المنحة الهنغارية (Stipendium Hungaricum)** للطلاب السوريين باستخدام تقنية **RAG**، يعتمد على:
 - **Supabase (`pgvector`)**: لتخزين المتجهات والصور التوضيحية.
-- **Google Gemini API**: للتضمين (`text-embedding-004`) وتوليد الإجابات (`gemini-2.5-flash`).
+- **Google Gemini API**: للتضمين (`gemini-embedding-001`) وتوليد الإجابات (`gemini-3.5-flash-lite`).
 - **Render**: للاستضافة السحابية المباشرة.
 
 ## المميزات
