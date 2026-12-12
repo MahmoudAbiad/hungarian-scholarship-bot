@@ -109,6 +109,49 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+CHAT_MODEL_CASCADE = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+]
+
+
+def call_gemini_cascade(prompt: str) -> str:
+    last_err = None
+    for model_name in CHAT_MODEL_CASCADE:
+        try:
+            res = ai_client.models.generate_content(model=model_name, contents=prompt)
+            return res.text
+        except Exception as err:
+            last_err = err
+            logger.warning(f"Model {model_name} failed ({err}), trying next in cascade...")
+    raise last_err
+
+
+def expand_query_bilingual(user_query: str) -> str:
+    """Use Gemini to expand Arabic/English query into websearch_to_tsquery OR keywords."""
+    expand_prompt = (
+        "Extract 4 to 8 high-signal search keywords and bilingual synonyms (Arabic + English) "
+        "for a Hungarian Scholarship (Stipendium Hungaricum) database search.\n"
+        "Return ONLY keywords separated by ' OR ' (no explanations, no markdown, no extra text).\n"
+        f"User question: {user_query}"
+    )
+    try:
+        raw = call_gemini_cascade(expand_prompt).strip()
+        # Clean up any accidental quotes or newlines
+        raw = re.sub(r"[\n\r]+", " ", raw)
+        if raw and len(raw) < 250:
+            return raw
+    except Exception as e:
+        logger.warning(f"Query expansion failed, using raw query: {e}")
+    # Fallback: join words with OR
+    words = [w for w in re.split(r"\s+", user_query.strip()) if len(w) > 2]
+    return " OR ".join(words[:6]) if words else user_query
+
+
 async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: ContextTypes.DEFAULT_TYPE):
     await context.bot.send_chat_action(chat_id=chat_id, action="typing")
 
@@ -117,20 +160,15 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         return
 
     try:
-        # 1. Embed query
-        emb_res = ai_client.models.embed_content(
-            model="gemini-embedding-001",
-            contents=user_query,
-            config=types.EmbedContentConfig(output_dimensionality=768),
-        )
-        query_vector = emb_res.embeddings[0].values
+        # 1. Expand query into bilingual Arabic+English keywords for high-recall FTS
+        search_q = expand_query_bilingual(user_query)
+        logger.info(f"Expanded FTS query: {search_q}")
 
-        # 2. Vector search in Supabase
+        # 2. Search Supabase via fast Full-Text Search RPC
         rpc_res = sp_client.rpc(
-            "match_documents",
+            "search_documents_fts",
             {
-                "query_embedding": query_vector,
-                "match_threshold": 0.22,
+                "search_query": search_q,
                 "match_count": 6,
             },
         ).execute()
@@ -150,7 +188,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
 
         for doc in retrieved_docs:
             content = doc["content"]
-            context_parts.append(content)
+            context_parts.append(content[:3000])
             for u in URL_RE.findall(content):
                 if u not in extracted_urls and len(u) < 120:
                     extracted_urls.append(u)
@@ -169,30 +207,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         context_str = "\n---\n".join(context_parts)
         prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتاح:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة:"
 
-        # Model cascade: automatically fall back if a model hits 429/503/404
-        chat_models = [
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.6-flash",
-            "gemini-3.8-flash",
-            "gemini-flash-latest",
-        ]
-        ai_response = None
-        last_err = None
-        for model_name in chat_models:
-            try:
-                ai_response = ai_client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                break
-            except Exception as model_err:
-                last_err = model_err
-                logger.warning(f"Model {model_name} failed ({model_err}), trying next in cascade...")
-        if ai_response is None:
-            raise last_err
-        answer_text = ai_response.text
+        answer_text = call_gemini_cascade(prompt)
 
         # Build dynamic inline buttons (official portal + up to 2 relevant links + quick follow-ups)
         buttons = []
