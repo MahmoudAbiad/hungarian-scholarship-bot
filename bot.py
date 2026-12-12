@@ -1,3 +1,4 @@
+import html
 import logging
 import os
 import re
@@ -9,6 +10,7 @@ from dotenv import load_dotenv
 from google import genai
 from supabase import create_client
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
     ApplicationBuilder,
@@ -39,14 +41,13 @@ PORT = int(os.environ.get("PORT", "10000"))
 sp_client = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
 ai_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Fast models for query keyword expansion
+# Models
 FAST_MODEL_CASCADE = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-flash-latest",
 ]
 
-# High-quality models for generating final Arabic answers
 CHAT_MODEL_CASCADE = [
     "gemini-3.5-flash",
     "gemini-3.6-flash",
@@ -56,27 +57,46 @@ CHAT_MODEL_CASCADE = [
     "gemini-flash-latest",
 ]
 
-SYSTEM_PROMPT = """أنت "مساعد المنحة الهنغارية للسوريين"، خبير متخصص وشامل في جميع تفاصيل منحة الحكومة المجرية (Stipendium Hungaricum).
-لديك في السياق المرفق خلاصة تجارب آلاف الطلاب السوريين المقبولين، المستندات الرسمية، ونماذج امتحانات اللغة والقبول.
+SYSTEM_PROMPT = """أنت "مساعد المنحة الهنغارية للسوريين"، مساعد ذكي وموجز وخبير.
+مهمتك إجابة سؤال الطالب بالاعتماد على سياق البيانات المرفق فقط.
 
-تعليمات الإجابة الأساسية:
-1. كن كريماً ومفصلاً في تقديم المعلومات العملية: اشرح الخطوات، الشروط، التواريخ، متطلبات الأوراق، تصديقات وزارة الخارجية والعدلية، امتحان أوكسفورد، والفحص الطبي بكل وضوح وتفصيل.
-2. لا تُحِل الطالب إلى "الموقع الرسمي" كبديل عن الإجابة؛ واجب دائماً من واقع البيانات المتوفرة في السياق، ولا تذكر الموقع الرسمي إلا إذا كان السؤال يطلب رابط التقديم تحديداً.
-3. نسق إجابتك بطريقة احترافية:
-   - استخدم نقاطاً مرتبة وعناوين فرعية واضحة.
-   - أبرز النصائح والتحذيرات الهامة التي تفيد الطلاب السوريين خاصة.
-4. إذا سأل الطالب عن نماذج أو ملفات أو أوراق، وضّح له محتواها واذكر له أسماء الملفات والنماذج المتوفرة لتسهيل الاستفادة منها.
+قواعد الإجابة الصارمة:
+1. الإيجاز والتركيز (مهم جداً): أجب على قدر السؤال المطلوب تماماً دون الدخول في تفاصيل واستطرادات إضافية لم يطلبها الطالب. تجنب كتابة مقالات طويلة.
+2. لا تستخدم علامات Markdown الخاصة بعناوين الويب مثل (# أو ## أو ###)، ولا تستخدم النجوم (**) للخط العريض.
+3. اكتب بلغة عربية فصحى طبيعية وبسيطة، واستخدم التعداد النقطي (•) إذا كانت الإجابة خطوات أو عناصر.
+4. اذكر التواريخ، المتطلبات، أو أسماء الملفات بوضوح تام دون إحالة الطالب للموقع الرسمي إلا إذا كان سؤاله عن رابط التقديم تحديداً.
 """
 
 PRESET_QUERIES = {
-    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية للسوريين مع تفاصيل التصديقات؟",
-    "oxford_test": "كل ما يتعلق بامتحان أوكسفورد للغة الإنجليزية (Oxford Placement Test): نماذج، أقسام، نصائح، وطريقة التحضير؟",
-    "medical_check": "تفاصيل الفحص الطبي المطلوب للمنحة الهنغارية: التحاليل الإلزامية (الإيدز والكبد والسل)، أين تجرى في سوريا، والتصديق؟",
-    "syrian_partner": "كيف تتم مفاضلة وترشيح الشريك السوري (وزارة التعليم العالي)، معايير القبول والمقابلات؟",
-    "visa_steps": "خطوات استخراج فيزا الدراسة في هنغاريا (D-Visa) للسوريين، حجز موعد السفارة، وتجهيز الملف؟",
+    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية؟",
+    "oxford_test": "ما هي تفاصيل ونماذج امتحان أوكسفورد للغة الإنجليزية؟",
+    "medical_check": "ما هي شروط الفحص الطبي والتحاليل المطلوبة للمنحة الهنغارية؟",
+    "syrian_partner": "كيف تتم مفاضلة وترشيح الشريك السوري (وزارة التعليم العالي)؟",
+    "visa_steps": "ما هي خطوات فيزا الدراسة في هنغاريا وحجز موعد السفارة؟",
 }
 
 URL_RE = re.compile(r"https?://[^\s\)\]\>\"']+")
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Clean markdown artifacts (##, **, *) and convert safely to Telegram-supported HTML."""
+    # 1. Remove markdown headings like ### Title or ## Title
+    text = re.sub(r"^[ \t]*#{1,6}[ \t]*(.*?)[ \t]*$", r"<b>\1</b>", text, flags=re.MULTILINE)
+
+    # 2. Convert bold **text** or __text__ to <b>text</b>
+    text = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"__(.*?)__", r"<b>\1</b>", text)
+
+    # 3. Clean remaining isolated asterisks or hashes
+    text = re.sub(r"(?<!\w)\*(?!\w)", "•", text)
+    text = re.sub(r"#{2,}", "", text)
+
+    # 4. Standardize bullet points
+    text = re.sub(r"^[ \t]*[-*][ \t]+", "• ", text, flags=re.MULTILINE)
+
+    # 5. Clean excessive blank lines
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -130,23 +150,23 @@ def call_gemini_cascade(prompt: str, models: list[str]) -> str:
 def expand_query_bilingual(user_query: str) -> str:
     expand_prompt = (
         "Extract 4 to 8 high-signal search keywords and bilingual synonyms (Arabic + English) "
-        "for a Hungarian Scholarship (Stipendium Hungaricum) database search.\n"
-        "Return ONLY keywords separated by ' OR ' (no quotes, no explanations, no markdown).\n"
+        "for a Hungarian Scholarship database search.\n"
+        "Return ONLY keywords separated by ' OR ' (no quotes, no markdown).\n"
         f"User question: {user_query}"
     )
     try:
         raw = call_gemini_cascade(expand_prompt, FAST_MODEL_CASCADE).strip()
-        raw = re.sub(r"[\n\r\"'`*]+", " ", raw).strip()
+        raw = re.sub(r"[\n\r\"'`*#]+", " ", raw).strip()
         if raw and len(raw) < 250:
             return raw
     except Exception as e:
-        logger.warning(f"Query expansion failed, using fallback keywords: {e}")
+        logger.warning(f"Query expansion failed: {e}")
 
     words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", user_query.strip()) if len(w) > 2]
     return " OR ".join(words[:6]) if words else user_query
 
 
-def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
+def search_supabase_fts(query_str: str, match_count: int = 7) -> list[dict]:
     try:
         res = sp_client.rpc(
             "search_documents_fts",
@@ -155,7 +175,7 @@ def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
         if res.data:
             return res.data
     except Exception as e:
-        logger.warning(f"FTS search error for '{query_str}': {e}")
+        logger.warning(f"FTS search error: {e}")
 
     words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", query_str) if len(w) > 2 and w.upper() != "OR"]
     if not words:
@@ -172,21 +192,26 @@ def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
         return []
 
 
-async def safe_reply_text(message_obj, text: str, reply_markup=None, parse_mode="Markdown"):
+async def safe_reply_html(message_obj, text: str, reply_markup=None):
+    """Send text with HTML formatting, falling back to plain text on any parser issue."""
+    cleaned = markdown_to_telegram_html(text)
     try:
-        await message_obj.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except BadRequest:
-        await message_obj.reply_text(text, parse_mode=None, reply_markup=reply_markup)
+        await message_obj.reply_text(cleaned, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except BadRequest as e:
+        logger.warning(f"HTML parse failed ({e}), sending plain text...")
+        # Strip all HTML tags as fallback
+        plain = re.sub(r"<[^>]+>", "", cleaned)
+        await message_obj.reply_text(plain, parse_mode=None, reply_markup=reply_markup)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
-        "🎓 *مرحباً بك في بوت المنحة الهنغارية للسوريين!* 🇭🇺🇸🇾\n\n"
-        "أنا مساعدك الشامل للإجابة عن كافة استفسارات المنحة (الشروط، الأوراق وتصديقاتها، "
-        "نماذج وتحضيرات امتحان أوكسفورد، الفحص الطبي، والفيزا) مع توفير الملفات والنماذج والصور مباشرة!\n\n"
-        "💡 *اختر من المواضيع السريعة أدناه أو اكتب سؤالك مباشرة:*"
+        "<b>مرحباً بك في بوت المنحة الهنغارية للسوريين! 🇭🇺🇸🇾</b>\n\n"
+        "أنا مساعدك السريع والمباشر للإجابة عن استفسارات المنحة (الشروط، الأوراق وتصديقاتها، "
+        "نماذج امتحان أوكسفورد، الفحص الطبي، والفيزا) مع توفير الملفات والصور التوضيحية.\n\n"
+        "اختر من المواضيع السريعة أدناه أو اكتب سؤالك مباشرة:"
     )
-    await safe_reply_text(update.message, welcome_text, reply_markup=build_main_menu())
+    await safe_reply_html(update.message, welcome_text, reply_markup=build_main_menu())
 
 
 async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: ContextTypes.DEFAULT_TYPE):
@@ -201,14 +226,14 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         search_q = expand_query_bilingual(user_query)
         logger.info(f"FTS query: {search_q}")
 
-        # 2. Search database (higher recall: match_count=8)
-        retrieved_docs = search_supabase_fts(search_q, match_count=8)
+        # 2. Search database
+        retrieved_docs = search_supabase_fts(search_q, match_count=7)
         if not retrieved_docs:
-            retrieved_docs = search_supabase_fts(user_query, match_count=8)
+            retrieved_docs = search_supabase_fts(user_query, match_count=7)
 
         if not retrieved_docs:
             await message_obj.reply_text(
-                "عذراً، لم أجد معلومات كافية تطابق سؤالك في قاعدة البيانات حالياً. يمكنك تجربة صياغة السؤال بشكل مختلف أو الاختيار من القائمة:",
+                "عذراً، لم أجد معلومات كافية تطابق سؤالك في قاعدة البيانات حالياً. يمكنك صياغة السؤال بشكل مختلف أو الاختيار من القائمة:",
                 reply_markup=build_main_menu(),
             )
             return
@@ -221,13 +246,12 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         local_doc_file = None
         extracted_urls = []
 
-        is_asking_for_file = any(kw in user_query.lower() for kw in ["ملف", "ملفات", "pdf", "نموذج", "نماذج", "استمارة", "تحميل", "كتاب", "اسئلة"])
+        is_asking_for_file = any(kw in user_query.lower() for kw in ["ملف", "ملفات", "pdf", "نموذج", "نماذج", "استمارة", "تحميل", "كتاب", "اسئلة", "فحص"])
 
         for idx, doc in enumerate(retrieved_docs):
             content = doc["content"]
-            context_parts.append(content[:3000])
+            context_parts.append(content[:2500])
 
-            # Extract external links
             for u in URL_RE.findall(content):
                 u_clean = u.rstrip(".,;:)")
                 if u_clean not in extracted_urls and len(u_clean) < 120:
@@ -236,7 +260,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
             meta = doc.get("metadata", {}) or {}
             source_type = doc.get("source_type")
 
-            # Check if there is an attached document (PDF/Word)
+            # Check attached document
             if not doc_download_url and not local_doc_file:
                 if source_type == "document" or meta.get("doc_url"):
                     if meta.get("doc_url"):
@@ -249,8 +273,8 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
                             local_doc_file = candidate_doc
                             doc_filename = fname
 
-            # Check screenshot image (priority in top 3 results)
-            if idx < 3 and not image_url and not local_image and source_type == "image_screenshot":
+            # Check screenshot image (top 2 results only to avoid unrelated screenshots)
+            if idx < 2 and not image_url and not local_image and source_type == "image_screenshot":
                 if meta.get("image_url"):
                     image_url = meta["image_url"]
                 elif meta.get("relative_path") or meta.get("filename"):
@@ -259,14 +283,20 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
                         local_image = candidate_img
 
         context_str = "\n---\n".join(context_parts)
-        prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتوفر من قاعدة البيانات والملفات:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة التفصيلية الشاملة:"
+        prompt = (
+            f"{SYSTEM_PROMPT}\n\n"
+            f"السياق المتاح:\n{context_str}\n\n"
+            f"سؤال الطالب: {user_query}\n\n"
+            "اكتب إجابة دقيقة، مباشرة، وموجزة تجيب عن سؤاله فقط دون حشو وبدون علامات ## أو **:"
+        )
 
         answer_text = call_gemini_cascade(prompt, CHAT_MODEL_CASCADE)
 
         # Dynamic inline keyboard buttons
         buttons = []
         if doc_download_url:
-            buttons.append([InlineKeyboardButton(f"📥 تحميل {doc_filename[:35]} (PDF)", url=doc_download_url)])
+            clean_name = doc_filename.replace(".pdf", "")[:30]
+            buttons.append([InlineKeyboardButton(f"📥 تحميل {clean_name} (PDF)", url=doc_download_url)])
 
         for idx, u in enumerate(extracted_urls[:2]):
             buttons.append([InlineKeyboardButton(f"🔗 رابط مرجعي #{idx + 1}", url=u)])
@@ -298,7 +328,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
             except Exception as e:
                 logger.warning(f"Error sending local photo: {e}")
 
-        # 2. If user specifically asked for a file/model and local doc exists, send the document directly
+        # 2. If user specifically asked for a file and local doc exists, send the document directly
         if is_asking_for_file and local_doc_file and local_doc_file.stat().st_size < 48 * 1024 * 1024:
             try:
                 with open(local_doc_file, "rb") as doc_f:
@@ -315,11 +345,10 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         for i in range(0, len(answer_text), 4000):
             chunk = answer_text[i : i + 4000]
             is_last = i + 4000 >= len(answer_text)
-            await safe_reply_text(
+            await safe_reply_html(
                 message_obj,
                 chunk,
                 reply_markup=reply_markup if is_last else None,
-                parse_mode="Markdown" if is_last else None,
             )
 
     except Exception as e:
