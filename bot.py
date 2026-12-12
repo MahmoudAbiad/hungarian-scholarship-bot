@@ -169,10 +169,29 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         context_str = "\n---\n".join(context_parts)
         prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتاح:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة:"
 
-        ai_response = ai_client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
+        # Model cascade: automatically fall back if a model hits 429/503/404
+        chat_models = [
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+        ]
+        ai_response = None
+        last_err = None
+        for model_name in chat_models:
+            try:
+                ai_response = ai_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                break
+            except Exception as model_err:
+                last_err = model_err
+                logger.warning(f"Model {model_name} failed ({model_err}), trying next in cascade...")
+        if ai_response is None:
+            raise last_err
         answer_text = ai_response.text
 
         # Build dynamic inline buttons (official portal + up to 2 relevant links + quick follow-ups)
