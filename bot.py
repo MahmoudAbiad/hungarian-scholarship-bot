@@ -7,9 +7,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
 from supabase import create_client
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
@@ -33,20 +33,37 @@ SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 IMAGES_DIR = Path(os.environ.get("IMAGES_DIR", r"D:\المنحة الهنغارية dataset_clean\images_clean"))
-STORAGE_BUCKET = os.environ.get("SUPABASE_STORAGE_BUCKET", "scholarship-images")
 PORT = int(os.environ.get("PORT", "10000"))
 
 sp_client = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
 ai_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
+# Fast models for query keyword expansion
+FAST_MODEL_CASCADE = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+]
+
+# High-quality models for generating final Arabic answers (with automatic fallback)
+CHAT_MODEL_CASCADE = [
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+]
+
 SYSTEM_PROMPT = """أنت المساعد الذكي الرسمي للمنحة الهنغارية (Stipendium Hungaricum) المخصص للطلاب السوريين.
-مهمتك إجابة أسئلة الطلاب بدقة، وود، ووضوح، بالاعتماد على سياق المحادثات والوثائق المرفقة فقط.
+مهمتك إجابة أسئلة الطلاب بدقة وموضوعية ووضوح، بالاعتماد على السياق المرفق من تجارب الطلاب والملفات الرسمية فقط.
 
 قواعد الإجابة:
-1. أجب باللغة العربية الفصحى المبسطة وبأسلوب مشجع ومنسق (نقاط، عناوين، رموز تعبيرية مناسبة).
-2. قدم التواريخ والشروط والمستندات المطلوبة بوضوح تام.
-3. إذا احتوى السياق على روابط رسمية أو مواعيد، اذكرها بوضوح.
-4. لا تخترع شروطاً غير موجودة في السياق، وإذا لم تكن المعلومة متأكدة، وجّه الطالب للموقع الرسمي للمنحة.
+1. أجب باللغة العربية الفصحى المبسطة وبأسلوب منسق ومشجع (عناوين واضحة، نقاط مرتبة، ورموز تعبيرية خفيفة).
+2. ركّز على التفاصيل العملية المهمة للسوريين (مثل: التصديقات، ترشيح وزارة التعليم العالي، منصة DreamApply، فحص الإيدز/السل، امتحان أوكسفورد).
+3. إذا وردت روابط رسمية أو تواريخ في السياق، اذكرها بدقة.
+4. لا تخترع أي معلومة أو شرط غير موجود في السياق؛ وإذا كان السياق ناقصاً، نبّه الطالب بلطف ووجّهه للتحقق من الموقع الرسمي للمنحة.
+5. تجنّب الإطالة المملة؛ اجعل الإجابة مركزة ومباشرة ومفيدة.
 """
 
 PRESET_QUERIES = {
@@ -95,61 +112,83 @@ def build_main_menu():
     return InlineKeyboardMarkup(keyboard)
 
 
-async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    welcome_text = (
-        "🎓 **مرحباً بك في بوت المنحة الهنغارية للسوريين!** 🇭🇺🇸🇾\n\n"
-        "أنا مساعدك الذكي للإجابة عن كافة استفسارات التقديم، شروط المنحة، امتحان أوكسفورد، "
-        "الفحص الطبي، والمستندات المطلوبة مع لقطات شاشة توضيحية وأزرار سريعة.\n\n"
-        "💡 **اختر من المواضيع الشائعة أدناه أو اكتب سؤالك مباشرة:**"
-    )
-    await update.message.reply_text(
-        welcome_text,
-        parse_mode="Markdown",
-        reply_markup=build_main_menu(),
-    )
-
-
-CHAT_MODEL_CASCADE = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
-    "gemini-flash-latest",
-]
-
-
-def call_gemini_cascade(prompt: str) -> str:
+def call_gemini_cascade(prompt: str, models: list[str]) -> str:
     last_err = None
-    for model_name in CHAT_MODEL_CASCADE:
+    for model_name in models:
         try:
             res = ai_client.models.generate_content(model=model_name, contents=prompt)
-            return res.text
+            if res and res.text:
+                return res.text
         except Exception as err:
             last_err = err
             logger.warning(f"Model {model_name} failed ({err}), trying next in cascade...")
-    raise last_err
+    raise last_err or RuntimeError("All models in cascade failed")
 
 
 def expand_query_bilingual(user_query: str) -> str:
-    """Use Gemini to expand Arabic/English query into websearch_to_tsquery OR keywords."""
+    """Use fast Gemini model to expand Arabic/English query into websearch_to_tsquery OR keywords."""
     expand_prompt = (
         "Extract 4 to 8 high-signal search keywords and bilingual synonyms (Arabic + English) "
         "for a Hungarian Scholarship (Stipendium Hungaricum) database search.\n"
-        "Return ONLY keywords separated by ' OR ' (no explanations, no markdown, no extra text).\n"
+        "Return ONLY keywords separated by ' OR ' (no quotes, no explanations, no markdown).\n"
         f"User question: {user_query}"
     )
     try:
-        raw = call_gemini_cascade(expand_prompt).strip()
-        # Clean up any accidental quotes or newlines
-        raw = re.sub(r"[\n\r]+", " ", raw)
+        raw = call_gemini_cascade(expand_prompt, FAST_MODEL_CASCADE).strip()
+        raw = re.sub(r"[\n\r\"'`*]+", " ", raw).strip()
         if raw and len(raw) < 250:
             return raw
     except Exception as e:
-        logger.warning(f"Query expansion failed, using raw query: {e}")
-    # Fallback: join words with OR
-    words = [w for w in re.split(r"\s+", user_query.strip()) if len(w) > 2]
+        logger.warning(f"Query expansion failed, using fallback keywords: {e}")
+
+    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", user_query.strip()) if len(w) > 2]
     return " OR ".join(words[:6]) if words else user_query
+
+
+def search_supabase_fts(query_str: str, match_count: int = 7) -> list[dict]:
+    """Run FTS search with automatic sanitized fallback if zero results or syntax issue."""
+    try:
+        res = sp_client.rpc(
+            "search_documents_fts",
+            {"search_query": query_str, "match_count": match_count},
+        ).execute()
+        if res.data:
+            return res.data
+    except Exception as e:
+        logger.warning(f"FTS search error for '{query_str}': {e}")
+
+    # Fallback: clean words joined with OR
+    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", query_str) if len(w) > 2 and w.upper() != "OR"]
+    if not words:
+        return []
+    fallback_q = " OR ".join(words[:6])
+    try:
+        res2 = sp_client.rpc(
+            "search_documents_fts",
+            {"search_query": fallback_q, "match_count": match_count},
+        ).execute()
+        return res2.data or []
+    except Exception as e:
+        logger.warning(f"Fallback FTS search failed: {e}")
+        return []
+
+
+async def safe_reply_text(message_obj, text: str, reply_markup=None, parse_mode="Markdown"):
+    try:
+        await message_obj.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+    except BadRequest:
+        # Fallback to plain text if Markdown entities are unbalanced
+        await message_obj.reply_text(text, parse_mode=None, reply_markup=reply_markup)
+
+
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    welcome_text = (
+        "🎓 *مرحباً بك في بوت المنحة الهنغارية للسوريين!* 🇭🇺🇸🇾\n\n"
+        "أنا مساعدك الذكي للإجابة عن كافة استفسارات التقديم، شروط المنحة، امتحان أوكسفورد، "
+        "الفحص الطبي، والمستندات المطلوبة مع لقطات شاشة توضيحية وأزرار سريعة.\n\n"
+        "💡 *اختر من المواضيع الشائعة أدناه أو اكتب سؤالك مباشرة:*"
+    )
+    await safe_reply_text(update.message, welcome_text, reply_markup=build_main_menu())
 
 
 async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: ContextTypes.DEFAULT_TYPE):
@@ -160,20 +199,16 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         return
 
     try:
-        # 1. Expand query into bilingual Arabic+English keywords for high-recall FTS
+        # 1. Expand query into bilingual Arabic+English keywords
         search_q = expand_query_bilingual(user_query)
-        logger.info(f"Expanded FTS query: {search_q}")
+        logger.info(f"FTS query: {search_q}")
 
-        # 2. Search Supabase via fast Full-Text Search RPC
-        rpc_res = sp_client.rpc(
-            "search_documents_fts",
-            {
-                "search_query": search_q,
-                "match_count": 6,
-            },
-        ).execute()
+        # 2. Search Supabase
+        retrieved_docs = search_supabase_fts(search_q, match_count=7)
+        if not retrieved_docs:
+            # Try raw user query words directly
+            retrieved_docs = search_supabase_fts(user_query, match_count=7)
 
-        retrieved_docs = rpc_res.data or []
         if not retrieved_docs:
             await message_obj.reply_text(
                 "عذراً، لم أجد معلومات مؤكدة كافية حول سؤالك في قاعدة البيانات. يمكنك زيارة موقع المنحة الرسمي أو اختيار أحد المواضيع:",
@@ -186,15 +221,17 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         local_image = None
         extracted_urls = []
 
-        for doc in retrieved_docs:
+        for idx, doc in enumerate(retrieved_docs):
             content = doc["content"]
-            context_parts.append(content[:3000])
+            context_parts.append(content[:2800])
             for u in URL_RE.findall(content):
-                if u not in extracted_urls and len(u) < 120:
-                    extracted_urls.append(u)
+                u_clean = u.rstrip(".,;:)")
+                if u_clean not in extracted_urls and len(u_clean) < 120:
+                    extracted_urls.append(u_clean)
 
+            # Only attach screenshot if it's among top 4 relevant results
             meta = doc.get("metadata", {}) or {}
-            if not image_url and not local_image and doc.get("source_type") == "image_screenshot":
+            if idx < 4 and not image_url and not local_image and doc.get("source_type") == "image_screenshot":
                 if meta.get("image_url"):
                     image_url = meta["image_url"]
                 else:
@@ -207,9 +244,9 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         context_str = "\n---\n".join(context_parts)
         prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتاح:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة:"
 
-        answer_text = call_gemini_cascade(prompt)
+        answer_text = call_gemini_cascade(prompt, CHAT_MODEL_CASCADE)
 
-        # Build dynamic inline buttons (official portal + up to 2 relevant links + quick follow-ups)
+        # Build dynamic inline buttons
         buttons = []
         for idx, u in enumerate(extracted_urls[:2]):
             buttons.append([InlineKeyboardButton(f"🔗 رابط مرجعي #{idx + 1}", url=u)])
@@ -221,11 +258,14 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
 
         # Send clean screenshot if matched
         if image_url:
-            await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=image_url,
-                caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
-            )
+            try:
+                await context.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=image_url,
+                    caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
+                )
+            except Exception as img_err:
+                logger.warning(f"Failed sending image URL: {img_err}")
         elif local_image:
             with open(local_image, "rb") as photo:
                 await context.bot.send_photo(
@@ -234,19 +274,20 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
                     caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
                 )
 
-        # Telegram message limit is 4096 chars
+        # Send answer safely (chunked for Telegram 4096-char limit)
         for i in range(0, len(answer_text), 4000):
             chunk = answer_text[i : i + 4000]
             is_last = i + 4000 >= len(answer_text)
-            await message_obj.reply_text(
+            await safe_reply_text(
+                message_obj,
                 chunk,
-                parse_mode="Markdown" if is_last else None,
                 reply_markup=reply_markup if is_last else None,
+                parse_mode="Markdown" if is_last else None,
             )
 
     except Exception as e:
         logger.error(f"Error handling query: {e}")
-        await message_obj.reply_text("حدث خطأ أثناء معالجة الطلب. يرجى المحاولة مرة أخرى بعد قليل.")
+        await message_obj.reply_text("حدث خطأ مؤقت أثناء معالجة الطلب. يرجى المحاولة مرة أخرى بعد قليل.")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -275,7 +316,6 @@ def main():
     if not TELEGRAM_BOT_TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is missing in environment variables.")
 
-    # Start health-check server in daemon thread for Render Web Service compatibility
     threading.Thread(target=start_health_server, daemon=True).start()
 
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
