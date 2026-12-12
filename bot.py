@@ -33,6 +33,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 IMAGES_DIR = Path(os.environ.get("IMAGES_DIR", r"D:\المنحة الهنغارية dataset_clean\images_clean"))
+DOCS_DIR = Path(os.environ.get("DOCS_DIR", r"D:\المنحة الهنغارية dataset_clean\documents"))
 PORT = int(os.environ.get("PORT", "10000"))
 
 sp_client = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
@@ -45,7 +46,7 @@ FAST_MODEL_CASCADE = [
     "gemini-flash-latest",
 ]
 
-# High-quality models for generating final Arabic answers (with automatic fallback)
+# High-quality models for generating final Arabic answers
 CHAT_MODEL_CASCADE = [
     "gemini-3.5-flash",
     "gemini-3.6-flash",
@@ -55,23 +56,24 @@ CHAT_MODEL_CASCADE = [
     "gemini-flash-latest",
 ]
 
-SYSTEM_PROMPT = """أنت المساعد الذكي الرسمي للمنحة الهنغارية (Stipendium Hungaricum) المخصص للطلاب السوريين.
-مهمتك إجابة أسئلة الطلاب بدقة وموضوعية ووضوح، بالاعتماد على السياق المرفق من تجارب الطلاب والملفات الرسمية فقط.
+SYSTEM_PROMPT = """أنت "مساعد المنحة الهنغارية للسوريين"، خبير متخصص وشامل في جميع تفاصيل منحة الحكومة المجرية (Stipendium Hungaricum).
+لديك في السياق المرفق خلاصة تجارب آلاف الطلاب السوريين المقبولين، المستندات الرسمية، ونماذج امتحانات اللغة والقبول.
 
-قواعد الإجابة:
-1. أجب باللغة العربية الفصحى المبسطة وبأسلوب منسق ومشجع (عناوين واضحة، نقاط مرتبة، ورموز تعبيرية خفيفة).
-2. ركّز على التفاصيل العملية المهمة للسوريين (مثل: التصديقات، ترشيح وزارة التعليم العالي، منصة DreamApply، فحص الإيدز/السل، امتحان أوكسفورد).
-3. إذا وردت روابط رسمية أو تواريخ في السياق، اذكرها بدقة.
-4. لا تخترع أي معلومة أو شرط غير موجود في السياق؛ وإذا كان السياق ناقصاً، نبّه الطالب بلطف ووجّهه للتحقق من الموقع الرسمي للمنحة.
-5. تجنّب الإطالة المملة؛ اجعل الإجابة مركزة ومباشرة ومفيدة.
+تعليمات الإجابة الأساسية:
+1. كن كريماً ومفصلاً في تقديم المعلومات العملية: اشرح الخطوات، الشروط، التواريخ، متطلبات الأوراق، تصديقات وزارة الخارجية والعدلية، امتحان أوكسفورد، والفحص الطبي بكل وضوح وتفصيل.
+2. لا تُحِل الطالب إلى "الموقع الرسمي" كبديل عن الإجابة؛ واجب دائماً من واقع البيانات المتوفرة في السياق، ولا تذكر الموقع الرسمي إلا إذا كان السؤال يطلب رابط التقديم تحديداً.
+3. نسق إجابتك بطريقة احترافية:
+   - استخدم نقاطاً مرتبة وعناوين فرعية واضحة.
+   - أبرز النصائح والتحذيرات الهامة التي تفيد الطلاب السوريين خاصة.
+4. إذا سأل الطالب عن نماذج أو ملفات أو أوراق، وضّح له محتواها واذكر له أسماء الملفات والنماذج المتوفرة لتسهيل الاستفادة منها.
 """
 
 PRESET_QUERIES = {
-    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية للسوريين؟",
-    "oxford_test": "كيف يتم امتحان أوكسفورد لتحديد المستوى (Oxford Placement Test) وما هي نصائحه وأقسامه؟",
-    "medical_check": "ما هي شروط التقرير الطبي وفحص الإيدز المطلوبة للمنحة الهنغارية في سوريا؟",
-    "syrian_partner": "كيف تتم عملية الترشيح ومفاضلة الشريك السوري عبر وزارة التعليم العالي؟",
-    "visa_steps": "ما هي خطوات التقديم على فيزا هنغاريا وموعد السفارة بعد القبول؟",
+    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية للسوريين مع تفاصيل التصديقات؟",
+    "oxford_test": "كل ما يتعلق بامتحان أوكسفورد للغة الإنجليزية (Oxford Placement Test): نماذج، أقسام، نصائح، وطريقة التحضير؟",
+    "medical_check": "تفاصيل الفحص الطبي المطلوب للمنحة الهنغارية: التحاليل الإلزامية (الإيدز والكبد والسل)، أين تجرى في سوريا، والتصديق؟",
+    "syrian_partner": "كيف تتم مفاضلة وترشيح الشريك السوري (وزارة التعليم العالي)، معايير القبول والمقابلات؟",
+    "visa_steps": "خطوات استخراج فيزا الدراسة في هنغاريا (D-Visa) للسوريين، حجز موعد السفارة، وتجهيز الملف؟",
 }
 
 URL_RE = re.compile(r"https?://[^\s\)\]\>\"']+")
@@ -126,7 +128,6 @@ def call_gemini_cascade(prompt: str, models: list[str]) -> str:
 
 
 def expand_query_bilingual(user_query: str) -> str:
-    """Use fast Gemini model to expand Arabic/English query into websearch_to_tsquery OR keywords."""
     expand_prompt = (
         "Extract 4 to 8 high-signal search keywords and bilingual synonyms (Arabic + English) "
         "for a Hungarian Scholarship (Stipendium Hungaricum) database search.\n"
@@ -145,8 +146,7 @@ def expand_query_bilingual(user_query: str) -> str:
     return " OR ".join(words[:6]) if words else user_query
 
 
-def search_supabase_fts(query_str: str, match_count: int = 7) -> list[dict]:
-    """Run FTS search with automatic sanitized fallback if zero results or syntax issue."""
+def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
     try:
         res = sp_client.rpc(
             "search_documents_fts",
@@ -157,7 +157,6 @@ def search_supabase_fts(query_str: str, match_count: int = 7) -> list[dict]:
     except Exception as e:
         logger.warning(f"FTS search error for '{query_str}': {e}")
 
-    # Fallback: clean words joined with OR
     words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", query_str) if len(w) > 2 and w.upper() != "OR"]
     if not words:
         return []
@@ -177,16 +176,15 @@ async def safe_reply_text(message_obj, text: str, reply_markup=None, parse_mode=
     try:
         await message_obj.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
     except BadRequest:
-        # Fallback to plain text if Markdown entities are unbalanced
         await message_obj.reply_text(text, parse_mode=None, reply_markup=reply_markup)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
         "🎓 *مرحباً بك في بوت المنحة الهنغارية للسوريين!* 🇭🇺🇸🇾\n\n"
-        "أنا مساعدك الذكي للإجابة عن كافة استفسارات التقديم، شروط المنحة، امتحان أوكسفورد، "
-        "الفحص الطبي، والمستندات المطلوبة مع لقطات شاشة توضيحية وأزرار سريعة.\n\n"
-        "💡 *اختر من المواضيع الشائعة أدناه أو اكتب سؤالك مباشرة:*"
+        "أنا مساعدك الشامل للإجابة عن كافة استفسارات المنحة (الشروط، الأوراق وتصديقاتها، "
+        "نماذج وتحضيرات امتحان أوكسفورد، الفحص الطبي، والفيزا) مع توفير الملفات والنماذج والصور مباشرة!\n\n"
+        "💡 *اختر من المواضيع السريعة أدناه أو اكتب سؤالك مباشرة:*"
     )
     await safe_reply_text(update.message, welcome_text, reply_markup=build_main_menu())
 
@@ -199,19 +197,18 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         return
 
     try:
-        # 1. Expand query into bilingual Arabic+English keywords
+        # 1. Expand query into bilingual search terms
         search_q = expand_query_bilingual(user_query)
         logger.info(f"FTS query: {search_q}")
 
-        # 2. Search Supabase
-        retrieved_docs = search_supabase_fts(search_q, match_count=7)
+        # 2. Search database (higher recall: match_count=8)
+        retrieved_docs = search_supabase_fts(search_q, match_count=8)
         if not retrieved_docs:
-            # Try raw user query words directly
-            retrieved_docs = search_supabase_fts(user_query, match_count=7)
+            retrieved_docs = search_supabase_fts(user_query, match_count=8)
 
         if not retrieved_docs:
             await message_obj.reply_text(
-                "عذراً، لم أجد معلومات مؤكدة كافية حول سؤالك في قاعدة البيانات. يمكنك زيارة موقع المنحة الرسمي أو اختيار أحد المواضيع:",
+                "عذراً، لم أجد معلومات كافية تطابق سؤالك في قاعدة البيانات حالياً. يمكنك تجربة صياغة السؤال بشكل مختلف أو الاختيار من القائمة:",
                 reply_markup=build_main_menu(),
             )
             return
@@ -219,44 +216,68 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
         context_parts = []
         image_url = None
         local_image = None
+        doc_download_url = None
+        doc_filename = None
+        local_doc_file = None
         extracted_urls = []
+
+        is_asking_for_file = any(kw in user_query.lower() for kw in ["ملف", "ملفات", "pdf", "نموذج", "نماذج", "استمارة", "تحميل", "كتاب", "اسئلة"])
 
         for idx, doc in enumerate(retrieved_docs):
             content = doc["content"]
-            context_parts.append(content[:2800])
+            context_parts.append(content[:3000])
+
+            # Extract external links
             for u in URL_RE.findall(content):
                 u_clean = u.rstrip(".,;:)")
                 if u_clean not in extracted_urls and len(u_clean) < 120:
                     extracted_urls.append(u_clean)
 
-            # Only attach screenshot if it's among top 4 relevant results
             meta = doc.get("metadata", {}) or {}
-            if idx < 4 and not image_url and not local_image and doc.get("source_type") == "image_screenshot":
+            source_type = doc.get("source_type")
+
+            # Check if there is an attached document (PDF/Word)
+            if not doc_download_url and not local_doc_file:
+                if source_type == "document" or meta.get("doc_url"):
+                    if meta.get("doc_url"):
+                        doc_download_url = meta["doc_url"]
+                        doc_filename = meta.get("filename", "document.pdf")
+                    elif meta.get("filename"):
+                        fname = Path(meta["filename"]).name
+                        candidate_doc = DOCS_DIR / fname
+                        if candidate_doc.exists():
+                            local_doc_file = candidate_doc
+                            doc_filename = fname
+
+            # Check screenshot image (priority in top 3 results)
+            if idx < 3 and not image_url and not local_image and source_type == "image_screenshot":
                 if meta.get("image_url"):
                     image_url = meta["image_url"]
-                else:
-                    rel_path = meta.get("relative_path") or meta.get("filename")
-                    if rel_path:
-                        candidate = IMAGES_DIR / Path(rel_path).name
-                        if candidate.exists():
-                            local_image = candidate
+                elif meta.get("relative_path") or meta.get("filename"):
+                    candidate_img = IMAGES_DIR / Path(meta.get("relative_path") or meta["filename"]).name
+                    if candidate_img.exists():
+                        local_image = candidate_img
 
         context_str = "\n---\n".join(context_parts)
-        prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتاح:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة:"
+        prompt = f"{SYSTEM_PROMPT}\n\nالسياق المتوفر من قاعدة البيانات والملفات:\n{context_str}\n\nسؤال الطالب:\n{user_query}\n\nالإجابة التفصيلية الشاملة:"
 
         answer_text = call_gemini_cascade(prompt, CHAT_MODEL_CASCADE)
 
-        # Build dynamic inline buttons
+        # Dynamic inline keyboard buttons
         buttons = []
+        if doc_download_url:
+            buttons.append([InlineKeyboardButton(f"📥 تحميل {doc_filename[:35]} (PDF)", url=doc_download_url)])
+
         for idx, u in enumerate(extracted_urls[:2]):
             buttons.append([InlineKeyboardButton(f"🔗 رابط مرجعي #{idx + 1}", url=u)])
+
         buttons.append([
             InlineKeyboardButton("🌐 بوابة DreamApply", url="https://apply.stipendiumhungaricum.hu/"),
             InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data="menu:home"),
         ])
         reply_markup = InlineKeyboardMarkup(buttons)
 
-        # Send clean screenshot if matched
+        # 1. Send clean screenshot photo if found
         if image_url:
             try:
                 await context.bot.send_photo(
@@ -264,17 +285,33 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
                     photo=image_url,
                     caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
                 )
-            except Exception as img_err:
-                logger.warning(f"Failed sending image URL: {img_err}")
+            except Exception as e:
+                logger.warning(f"Error sending photo URL: {e}")
         elif local_image:
-            with open(local_image, "rb") as photo:
-                await context.bot.send_photo(
-                    chat_id=chat_id,
-                    photo=photo,
-                    caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
-                )
+            try:
+                with open(local_image, "rb") as photo:
+                    await context.bot.send_photo(
+                        chat_id=chat_id,
+                        photo=photo,
+                        caption="📸 لقطة شاشة توضيحية مرتبطة بسؤالك",
+                    )
+            except Exception as e:
+                logger.warning(f"Error sending local photo: {e}")
 
-        # Send answer safely (chunked for Telegram 4096-char limit)
+        # 2. If user specifically asked for a file/model and local doc exists, send the document directly
+        if is_asking_for_file and local_doc_file and local_doc_file.stat().st_size < 48 * 1024 * 1024:
+            try:
+                with open(local_doc_file, "rb") as doc_f:
+                    await context.bot.send_document(
+                        chat_id=chat_id,
+                        document=doc_f,
+                        filename=local_doc_file.name,
+                        caption=f"📄 ملف مرفق: {local_doc_file.name}"
+                    )
+            except Exception as e:
+                logger.warning(f"Error sending document: {e}")
+
+        # 3. Send text response safely chunked
         for i in range(0, len(answer_text), 4000):
             chunk = answer_text[i : i + 4000]
             is_last = i + 4000 >= len(answer_text)
