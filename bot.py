@@ -149,16 +149,23 @@ def call_gemini_cascade(prompt: str, models: list[str]) -> str:
 
 def expand_query_bilingual(user_query: str) -> str:
     expand_prompt = (
-        "Extract 4 to 8 high-signal search keywords and bilingual synonyms (Arabic + English) "
-        "for a Hungarian Scholarship database search.\n"
-        "Return ONLY keywords separated by ' OR ' (no quotes, no markdown).\n"
+        "Extract 4 to 7 specific search keywords and bilingual synonyms (Arabic + English) "
+        "for searching a Hungarian Scholarship database.\n"
+        "CRITICAL: NEVER include generic words like 'Stipendium', 'Hungaricum', 'Hungary', 'scholarship', "
+        "'Syrian', 'Syria', 'منحة', 'هنغاريا', 'المجرية', 'السوريين', 'سوريا'.\n"
+        "Focus ONLY on the specific topic (e.g. oxford, medical, AIDS, hepatitis, visa, embassy, GPA, deadline, "
+        "اوكسفورد, طبي, ايدز, فيزا, سفارة, معدل, ترشيح).\n"
+        "Return ONLY single-word or 2-word keywords separated by ' OR ' (no quotes, no markdown).\n"
         f"User question: {user_query}"
     )
     try:
         raw = call_gemini_cascade(expand_prompt, FAST_MODEL_CASCADE).strip()
         raw = re.sub(r"[\n\r\"'`*#]+", " ", raw).strip()
-        if raw and len(raw) < 250:
-            return raw
+        # Strip any accidental generic terms
+        stop = {"stipendium", "hungaricum", "hungary", "scholarship", "منحة", "هنغاريا", "المجرية", "السوريين"}
+        parts = [p.strip() for p in re.split(r"\s+OR\s+", raw, flags=re.IGNORECASE) if p.strip() and p.strip().lower() not in stop]
+        if parts:
+            return " OR ".join(parts[:7])
     except Exception as e:
         logger.warning(f"Query expansion failed: {e}")
 
@@ -166,30 +173,44 @@ def expand_query_bilingual(user_query: str) -> str:
     return " OR ".join(words[:6]) if words else user_query
 
 
-def search_supabase_fts(query_str: str, match_count: int = 7) -> list[dict]:
+def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
+    results = []
+    seen_ids = set()
+
+    def _add(rows):
+        for r in rows or []:
+            if r["id"] not in seen_ids:
+                seen_ids.add(r["id"])
+                results.append(r)
+
     try:
         res = sp_client.rpc(
             "search_documents_fts",
             {"search_query": query_str, "match_count": match_count},
         ).execute()
-        if res.data:
-            return res.data
+        _add(res.data)
     except Exception as e:
         logger.warning(f"FTS search error: {e}")
 
+    # Also ensure we pull matching Q&A threads and documents/screenshots using pipe tsquery
     words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", query_str) if len(w) > 2 and w.upper() != "OR"]
-    if not words:
-        return []
-    fallback_q = " OR ".join(words[:6])
-    try:
-        res2 = sp_client.rpc(
-            "search_documents_fts",
-            {"search_query": fallback_q, "match_count": match_count},
-        ).execute()
-        return res2.data or []
-    except Exception as e:
-        logger.warning(f"Fallback FTS search failed: {e}")
-        return []
+    if words:
+        pipe_q = " | ".join(words[:7])
+        for st, lim in [("telegram_thread", 4), ("document", 2), ("image_screenshot", 2)]:
+            try:
+                r_st = (
+                    sp_client.table("scholarship_vectors")
+                    .select("id,source_type,content,metadata")
+                    .text_search("content", pipe_q, options={"config": "simple"})
+                    .eq("source_type", st)
+                    .limit(lim)
+                    .execute()
+                )
+                _add(r_st.data)
+            except Exception as e:
+                logger.warning(f"Per-type search ({st}) failed: {e}")
+
+    return results[:10]
 
 
 async def safe_reply_html(message_obj, text: str, reply_markup=None):
