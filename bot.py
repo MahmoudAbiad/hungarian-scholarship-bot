@@ -8,6 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from supabase import create_client
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -173,7 +174,8 @@ def expand_query_bilingual(user_query: str) -> str:
     return " OR ".join(words[:6]) if words else user_query
 
 
-def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
+def search_hybrid(user_query: str, expanded_fts_query: str) -> list[dict]:
+    """Hybrid Search: Semantic Vector Similarity (match_documents) + Full-Text Search."""
     results = []
     seen_ids = set()
 
@@ -183,20 +185,36 @@ def search_supabase_fts(query_str: str, match_count: int = 8) -> list[dict]:
                 seen_ids.add(r["id"])
                 results.append(r)
 
+    # 1. Semantic Vector Search (768d gemini-embedding-001)
+    try:
+        emb_res = ai_client.models.embed_content(
+            model="gemini-embedding-001",
+            contents=user_query,
+            config=types.EmbedContentConfig(output_dimensionality=768),
+        )
+        q_vec = emb_res.embeddings[0].values
+        vec_res = sp_client.rpc(
+            "match_documents",
+            {"query_embedding": q_vec, "match_threshold": 0.45, "match_count": 6},
+        ).execute()
+        _add(vec_res.data)
+    except Exception as e:
+        logger.warning(f"Vector search warning: {e}")
+
+    # 2. Full-Text Search (diverse per-type + ranked RPC)
     try:
         res = sp_client.rpc(
             "search_documents_fts",
-            {"search_query": query_str, "match_count": match_count},
+            {"search_query": expanded_fts_query, "match_count": 5},
         ).execute()
         _add(res.data)
     except Exception as e:
         logger.warning(f"FTS search error: {e}")
 
-    # Also ensure we pull matching Q&A threads and documents/screenshots using pipe tsquery
-    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", query_str) if len(w) > 2 and w.upper() != "OR"]
+    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", expanded_fts_query) if len(w) > 2 and w.upper() != "OR"]
     if words:
         pipe_q = " | ".join(words[:7])
-        for st, lim in [("telegram_thread", 4), ("document", 2), ("image_screenshot", 2)]:
+        for st, lim in [("telegram_thread", 3), ("document", 2), ("image_screenshot", 2)]:
             try:
                 r_st = (
                     sp_client.table("scholarship_vectors")
@@ -245,12 +263,12 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
     try:
         # 1. Expand query into bilingual search terms
         search_q = expand_query_bilingual(user_query)
-        logger.info(f"FTS query: {search_q}")
+        logger.info(f"Hybrid search (FTS query: {search_q})")
 
-        # 2. Search database
-        retrieved_docs = search_supabase_fts(search_q, match_count=7)
+        # 2. Hybrid Search (Vector similarity + FTS)
+        retrieved_docs = search_hybrid(user_query, search_q)
         if not retrieved_docs:
-            retrieved_docs = search_supabase_fts(user_query, match_count=7)
+            retrieved_docs = search_hybrid(user_query, user_query)
 
         if not retrieved_docs:
             await message_obj.reply_text(
