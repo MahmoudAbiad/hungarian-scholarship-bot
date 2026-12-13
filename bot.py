@@ -10,7 +10,12 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from supabase import create_client
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -42,13 +47,7 @@ PORT = int(os.environ.get("PORT", "10000"))
 sp_client = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
 ai_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Models
-FAST_MODEL_CASCADE = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
-]
-
+# High-speed, high-quality models cascade for direct answer generation
 CHAT_MODEL_CASCADE = [
     "gemini-3.5-flash",
     "gemini-3.6-flash",
@@ -58,22 +57,22 @@ CHAT_MODEL_CASCADE = [
     "gemini-flash-latest",
 ]
 
-SYSTEM_PROMPT = """أنت "مساعد المنحة الهنغارية للسوريين"، مساعد ذكي وموجز وخبير.
+SYSTEM_PROMPT = """أنت "مساعد المنحة الهنغارية للسوريين"، مساعد خبير ومباشر وسريع.
 مهمتك إجابة سؤال الطالب بالاعتماد على سياق البيانات المرفق فقط.
 
 قواعد الإجابة الصارمة:
-1. الإيجاز والتركيز (مهم جداً): أجب على قدر السؤال المطلوب تماماً دون الدخول في تفاصيل واستطرادات إضافية لم يطلبها الطالب. تجنب كتابة مقالات طويلة.
+1. الإيجاز والتركيز التام: أجب على قدر السؤال بدقة دون إطالة ولا استطرادات غير مطلوبة.
 2. لا تستخدم علامات Markdown الخاصة بعناوين الويب مثل (# أو ## أو ###)، ولا تستخدم النجوم (**) للخط العريض.
 3. اكتب بلغة عربية فصحى طبيعية وبسيطة، واستخدم التعداد النقطي (•) إذا كانت الإجابة خطوات أو عناصر.
-4. اذكر التواريخ، المتطلبات، أو أسماء الملفات بوضوح تام دون إحالة الطالب للموقع الرسمي إلا إذا كان سؤاله عن رابط التقديم تحديداً.
+4. اذكر التواريخ، المتطلبات، وأسماء الملفات بوضوح تام دون إحالة الطالب للموقع الرسمي إلا إذا كان سؤاله عن رابط التقديم تحديداً.
 """
 
 PRESET_QUERIES = {
-    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية؟",
-    "oxford_test": "ما هي تفاصيل ونماذج امتحان أوكسفورد للغة الإنجليزية؟",
-    "medical_check": "ما هي شروط الفحص الطبي والتحاليل المطلوبة للمنحة الهنغارية؟",
-    "syrian_partner": "كيف تتم مفاضلة وترشيح الشريك السوري (وزارة التعليم العالي)؟",
-    "visa_steps": "ما هي خطوات فيزا الدراسة في هنغاريا وحجز موعد السفارة؟",
+    "req_documents": "ما هي الأوراق والمستندات المطلوبة للتقديم على المنحة الهنغارية مع شروط التصديقات؟",
+    "oxford_test": "ما هي تفاصيل امتحان أوكسفورد للغة الإنجليزية، أقسامه، ونماذج التدريب؟",
+    "medical_check": "ما هي شروط الفحص الطبي والتحاليل المطلوبة (إيدز، كبد، سل) وأماكن إجرائها في سوريا؟",
+    "syrian_partner": "كيف تتم مفاضلة وترشيح الشريك السوري (وزارة التعليم العالي) ومواعيد المقابلات؟",
+    "visa_steps": "ما هي خطوات التقديم على فيزا الدراسة في هنغاريا (D-Visa) وحجز موعد السفارة؟",
 }
 
 URL_RE = re.compile(r"https?://[^\s\)\]\>\"']+")
@@ -81,21 +80,12 @@ URL_RE = re.compile(r"https?://[^\s\)\]\>\"']+")
 
 def markdown_to_telegram_html(text: str) -> str:
     """Clean markdown artifacts (##, **, *) and convert safely to Telegram-supported HTML."""
-    # 1. Remove markdown headings like ### Title or ## Title
     text = re.sub(r"^[ \t]*#{1,6}[ \t]*(.*?)[ \t]*$", r"<b>\1</b>", text, flags=re.MULTILINE)
-
-    # 2. Convert bold **text** or __text__ to <b>text</b>
     text = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"__(.*?)__", r"<b>\1</b>", text)
-
-    # 3. Clean remaining isolated asterisks or hashes
     text = re.sub(r"(?<!\w)\*(?!\w)", "•", text)
     text = re.sub(r"#{2,}", "", text)
-
-    # 4. Standardize bullet points
     text = re.sub(r"^[ \t]*[-*][ \t]+", "• ", text, flags=re.MULTILINE)
-
-    # 5. Clean excessive blank lines
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
 
@@ -129,7 +119,7 @@ def build_main_menu():
         ],
         [
             InlineKeyboardButton("🛂 الفيزا والسفارة", callback_data="q:visa_steps"),
-            InlineKeyboardButton("🌐 بوابة التقديم الرسمية", url="https://apply.stipendiumhungaricum.hu/"),
+            InlineKeyboardButton("🌐 بوابة DreamApply", url="https://apply.stipendiumhungaricum.hu/"),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
@@ -148,34 +138,8 @@ def call_gemini_cascade(prompt: str, models: list[str]) -> str:
     raise last_err or RuntimeError("All models in cascade failed")
 
 
-def expand_query_bilingual(user_query: str) -> str:
-    expand_prompt = (
-        "Extract 4 to 7 specific search keywords and bilingual synonyms (Arabic + English) "
-        "for searching a Hungarian Scholarship database.\n"
-        "CRITICAL: NEVER include generic words like 'Stipendium', 'Hungaricum', 'Hungary', 'scholarship', "
-        "'Syrian', 'Syria', 'منحة', 'هنغاريا', 'المجرية', 'السوريين', 'سوريا'.\n"
-        "Focus ONLY on the specific topic (e.g. oxford, medical, AIDS, hepatitis, visa, embassy, GPA, deadline, "
-        "اوكسفورد, طبي, ايدز, فيزا, سفارة, معدل, ترشيح).\n"
-        "Return ONLY single-word or 2-word keywords separated by ' OR ' (no quotes, no markdown).\n"
-        f"User question: {user_query}"
-    )
-    try:
-        raw = call_gemini_cascade(expand_prompt, FAST_MODEL_CASCADE).strip()
-        raw = re.sub(r"[\n\r\"'`*#]+", " ", raw).strip()
-        # Strip any accidental generic terms
-        stop = {"stipendium", "hungaricum", "hungary", "scholarship", "منحة", "هنغاريا", "المجرية", "السوريين"}
-        parts = [p.strip() for p in re.split(r"\s+OR\s+", raw, flags=re.IGNORECASE) if p.strip() and p.strip().lower() not in stop]
-        if parts:
-            return " OR ".join(parts[:7])
-    except Exception as e:
-        logger.warning(f"Query expansion failed: {e}")
-
-    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", user_query.strip()) if len(w) > 2]
-    return " OR ".join(words[:6]) if words else user_query
-
-
-def search_hybrid(user_query: str, expanded_fts_query: str) -> list[dict]:
-    """Hybrid Search: Semantic Vector Similarity (match_documents) + Full-Text Search."""
+def search_hybrid_fast(user_query: str) -> list[dict]:
+    """Streamlined search: Vector Similarity (Dense Semantic) + direct keyword FTS fallback."""
     results = []
     seen_ids = set()
 
@@ -185,7 +149,7 @@ def search_hybrid(user_query: str, expanded_fts_query: str) -> list[dict]:
                 seen_ids.add(r["id"])
                 results.append(r)
 
-    # 1. Semantic Vector Search (768d gemini-embedding-001)
+    # 1. Semantic Vector Search (Direct 768d embedding via Gemini in ~1.2s)
     try:
         emb_res = ai_client.models.embed_content(
             model="gemini-embedding-001",
@@ -195,27 +159,20 @@ def search_hybrid(user_query: str, expanded_fts_query: str) -> list[dict]:
         q_vec = emb_res.embeddings[0].values
         vec_res = sp_client.rpc(
             "match_documents",
-            {"query_embedding": q_vec, "match_threshold": 0.45, "match_count": 6},
+            {"query_embedding": q_vec, "match_threshold": 0.40, "match_count": 5},
         ).execute()
         _add(vec_res.data)
     except Exception as e:
-        logger.warning(f"Vector search warning: {e}")
+        logger.warning(f"Vector search note: {e}")
 
-    # 2. Full-Text Search (diverse per-type + ranked RPC)
-    try:
-        res = sp_client.rpc(
-            "search_documents_fts",
-            {"search_query": expanded_fts_query, "match_count": 5},
-        ).execute()
-        _add(res.data)
-    except Exception as e:
-        logger.warning(f"FTS search error: {e}")
-
-    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", expanded_fts_query) if len(w) > 2 and w.upper() != "OR"]
+    # 2. Fast direct FTS keywords (no extra LLM call, saves 2-3 seconds)
+    stop = {"ما", "هي", "هو", "شو", "كيف", "من", "عن", "في", "على", "هل", "الى", "إلى", "بدنا", "بدي", "ممكن", "أين", "وين"}
+    words = [w for w in re.split(r"[^\w\u0600-\u06FF]+", user_query.strip()) if len(w) > 2 and w.lower() not in stop]
     if words:
-        pipe_q = " | ".join(words[:7])
-        for st, lim in [("telegram_thread", 3), ("document", 2), ("image_screenshot", 2)]:
-            try:
+        pipe_q = " | ".join(words[:6])
+        try:
+            # Query specific document/image types if vector had few results
+            for st, lim in [("document", 2), ("image_screenshot", 2), ("telegram_thread", 2)]:
                 r_st = (
                     sp_client.table("scholarship_vectors")
                     .select("id,source_type,content,metadata")
@@ -225,53 +182,64 @@ def search_hybrid(user_query: str, expanded_fts_query: str) -> list[dict]:
                     .execute()
                 )
                 _add(r_st.data)
-            except Exception as e:
-                logger.warning(f"Per-type search ({st}) failed: {e}")
+        except Exception as e:
+            logger.warning(f"Fast FTS search failed: {e}")
 
-    return results[:10]
+    return results[:6]
 
 
 async def safe_reply_html(message_obj, text: str, reply_markup=None):
-    """Send text with HTML formatting, falling back to plain text on any parser issue."""
     cleaned = markdown_to_telegram_html(text)
     try:
         await message_obj.reply_text(cleaned, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
     except BadRequest as e:
         logger.warning(f"HTML parse failed ({e}), sending plain text...")
-        # Strip all HTML tags as fallback
         plain = re.sub(r"<[^>]+>", "", cleaned)
         await message_obj.reply_text(plain, parse_mode=None, reply_markup=reply_markup)
+
+
+async def safe_edit_html(message_obj, text: str, reply_markup=None):
+    cleaned = markdown_to_telegram_html(text)
+    try:
+        await message_obj.edit_text(cleaned, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except BadRequest:
+        plain = re.sub(r"<[^>]+>", "", cleaned)
+        await message_obj.edit_text(plain, parse_mode=None, reply_markup=reply_markup)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
         "<b>مرحباً بك في بوت المنحة الهنغارية للسوريين! 🇭🇺🇸🇾</b>\n\n"
-        "أنا مساعدك السريع والمباشر للإجابة عن استفسارات المنحة (الشروط، الأوراق وتصديقاتها، "
-        "نماذج امتحان أوكسفورد، الفحص الطبي، والفيزا) مع توفير الملفات والصور التوضيحية.\n\n"
-        "اختر من المواضيع السريعة أدناه أو اكتب سؤالك مباشرة:"
+        "أنا مساعدك السريع للإجابة عن استفسارات المنحة (الشروط، الأوراق وتصديقاتها، "
+        "نماذج امتحان أوكسفورد، الفحص الطبي، والفيزا) مع إرفاق الملفات والصور التوضيحية.\n\n"
+        "اختر من المواضيع السريعة أدناه، أو استخدم زر <b>القائمة (Menu)</b> بجانب خانة الكتابة، أو اكتب سؤالك مباشرة:"
     )
     await safe_reply_html(update.message, welcome_text, reply_markup=build_main_menu())
 
 
-async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: ContextTypes.DEFAULT_TYPE):
+async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await safe_reply_html(
+        update.message,
+        "<b>📌 القائمة الرئيسية للمواضيع السريعة:</b>",
+        reply_markup=build_main_menu(),
+    )
+
+
+async def answer_rag_query(chat_id: int, user_query: str, original_msg_obj, context: ContextTypes.DEFAULT_TYPE):
+    # Send interactive loading placeholder immediately
+    status_msg = await original_msg_obj.reply_text("⏳ <i>جاري البحث في قاعدة البيانات وتوليد الإجابة...</i>", parse_mode=ParseMode.HTML)
     await context.bot.send_chat_action(chat_id=chat_id, action="typing")
 
     if not sp_client or not ai_client:
-        await message_obj.reply_text("⚠️ إعدادات الخادم (Supabase / Gemini) غير مكتملة.")
+        await status_msg.edit_text("⚠️ إعدادات الخادم (Supabase / Gemini) غير مكتملة.")
         return
 
     try:
-        # 1. Expand query into bilingual search terms
-        search_q = expand_query_bilingual(user_query)
-        logger.info(f"Hybrid search (FTS query: {search_q})")
-
-        # 2. Hybrid Search (Vector similarity + FTS)
-        retrieved_docs = search_hybrid(user_query, search_q)
-        if not retrieved_docs:
-            retrieved_docs = search_hybrid(user_query, user_query)
+        # Fast Streamlined Hybrid Search (Direct Vector + Keyword fallback)
+        retrieved_docs = search_hybrid_fast(user_query)
 
         if not retrieved_docs:
-            await message_obj.reply_text(
+            await status_msg.edit_text(
                 "عذراً، لم أجد معلومات كافية تطابق سؤالك في قاعدة البيانات حالياً. يمكنك صياغة السؤال بشكل مختلف أو الاختيار من القائمة:",
                 reply_markup=build_main_menu(),
             )
@@ -289,7 +257,8 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
 
         for idx, doc in enumerate(retrieved_docs):
             content = doc["content"]
-            context_parts.append(content[:2500])
+            # Concise context chunks (max 1500 chars) for faster LLM response
+            context_parts.append(content[:1500])
 
             for u in URL_RE.findall(content):
                 u_clean = u.rstrip(".,;:)")
@@ -312,7 +281,7 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
                             local_doc_file = candidate_doc
                             doc_filename = fname
 
-            # Check screenshot image (top 2 results only to avoid unrelated screenshots)
+            # Check screenshot image (top 2 results only)
             if idx < 2 and not image_url and not local_image and source_type == "image_screenshot":
                 if meta.get("image_url"):
                     image_url = meta["image_url"]
@@ -380,19 +349,25 @@ async def answer_rag_query(chat_id: int, user_query: str, message_obj, context: 
             except Exception as e:
                 logger.warning(f"Error sending document: {e}")
 
-        # 3. Send text response safely chunked
-        for i in range(0, len(answer_text), 4000):
-            chunk = answer_text[i : i + 4000]
-            is_last = i + 4000 >= len(answer_text)
-            await safe_reply_html(
-                message_obj,
-                chunk,
-                reply_markup=reply_markup if is_last else None,
-            )
+        # 3. Edit the loading placeholder with the final answer smoothly
+        if len(answer_text) <= 4000:
+            await safe_edit_html(status_msg, answer_text, reply_markup=reply_markup)
+        else:
+            # If long, edit first chunk and send remaining
+            first_chunk = answer_text[:4000]
+            await safe_edit_html(status_msg, first_chunk)
+            for i in range(4000, len(answer_text), 4000):
+                chunk = answer_text[i : i + 4000]
+                is_last = i + 4000 >= len(answer_text)
+                await safe_reply_html(
+                    original_msg_obj,
+                    chunk,
+                    reply_markup=reply_markup if is_last else None,
+                )
 
     except Exception as e:
         logger.error(f"Error handling query: {e}")
-        await message_obj.reply_text("حدث خطأ مؤقت أثناء معالجة الطلب. يرجى المحاولة مرة أخرى بعد قليل.")
+        await status_msg.edit_text("حدث خطأ مؤقت أثناء معالجة الطلب. يرجى المحاولة مرة أخرى بعد قليل.")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -417,19 +392,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await answer_rag_query(query.message.chat_id, preset_q, query.message, context)
 
 
+async def post_init(application):
+    """Register persistent Telegram Bot Menu Commands button."""
+    commands = [
+        BotCommand("start", "بدء المحادثة والترحيب 🚀"),
+        BotCommand("menu", "القائمة الرئيسية للأزرار السريعة 📌"),
+        BotCommand("help", "المساعدة وكيفية استخدام البوت 💡"),
+    ]
+    await application.bot.set_my_commands(commands)
+    logger.info("Bot menu commands registered successfully!")
+
+
 def main():
     if not TELEGRAM_BOT_TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is missing in environment variables.")
 
     threading.Thread(target=start_health_server, daemon=True).start()
 
-    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("menu", menu_command))
     app.add_handler(CommandHandler("help", start_command))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    logger.info("🤖 Telegram Bot is running...")
+    logger.info("🤖 Telegram Bot is running with instant loading & persistent menu...")
     app.run_polling(drop_pending_updates=True)
 
 
