@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS scholarship_vectors_fts_idx
 ON scholarship_vectors
 USING gin (to_tsvector('simple', content));
 
--- 4. Fast Full-Text Search RPC (supports OR / quoted phrases via websearch_to_tsquery)
+-- 4. Fast Full-Text Search RPC with Recency and Authority Weighting
 CREATE OR REPLACE FUNCTION search_documents_fts (
   search_query text,
   match_count int DEFAULT 6
@@ -38,23 +38,30 @@ AS $$
     scholarship_vectors.source_type,
     scholarship_vectors.content,
     scholarship_vectors.metadata,
-    ts_rank(to_tsvector('simple', scholarship_vectors.content), websearch_to_tsquery('simple', search_query))::float AS rank
+    (
+      ts_rank(to_tsvector('simple', scholarship_vectors.content), websearch_to_tsquery('simple', search_query))
+      + CASE scholarship_vectors.source_type
+          WHEN 'document' THEN 0.20          -- Official Guidelines/Calls have highest authority
+          WHEN 'image_screenshot' THEN 0.10  -- Official screenshots/forms
+          ELSE 0.0
+        END
+      + CASE
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2025' THEN 0.15
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2024' THEN 0.10
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2023' THEN 0.05
+          ELSE 0.0
+        END
+    )::float AS rank
   FROM scholarship_vectors
   WHERE to_tsvector('simple', scholarship_vectors.content) @@ websearch_to_tsquery('simple', search_query)
-  ORDER BY rank DESC,
-           CASE scholarship_vectors.source_type
-             WHEN 'document' THEN 1
-             WHEN 'image_screenshot' THEN 2
-             WHEN 'telegram_thread' THEN 3
-             ELSE 4
-           END
+  ORDER BY rank DESC
   LIMIT match_count;
 $$;
 
--- 5. Optional Vector Similarity RPC (for future embedding upgrades)
+-- 5. Vector Similarity RPC with Recency and Official Authority Weighting
 CREATE OR REPLACE FUNCTION match_documents (
   query_embedding vector(768),
-  match_threshold float DEFAULT 0.22,
+  match_threshold float DEFAULT 0.35,
   match_count int DEFAULT 6
 )
 RETURNS TABLE (
@@ -71,11 +78,24 @@ AS $$
     scholarship_vectors.source_type,
     scholarship_vectors.content,
     scholarship_vectors.metadata,
-    1 - (scholarship_vectors.embedding <=> query_embedding) AS similarity
+    (
+      (1 - (scholarship_vectors.embedding <=> query_embedding))
+      + CASE scholarship_vectors.source_type
+          WHEN 'document' THEN 0.15          -- Official Calls/Guides prioritized over casual chat
+          WHEN 'image_screenshot' THEN 0.08
+          ELSE 0.0
+        END
+      + CASE
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2025' THEN 0.12
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2024' THEN 0.08
+          WHEN coalesce(scholarship_vectors.metadata->>'date', '') >= '2023' THEN 0.04
+          ELSE 0.0
+        END
+    )::float AS similarity
   FROM scholarship_vectors
   WHERE scholarship_vectors.embedding IS NOT NULL
-    AND 1 - (scholarship_vectors.embedding <=> query_embedding) > match_threshold
-  ORDER BY scholarship_vectors.embedding <=> query_embedding
+    AND (1 - (scholarship_vectors.embedding <=> query_embedding)) > match_threshold
+  ORDER BY similarity DESC
   LIMIT match_count;
 $$;
 
